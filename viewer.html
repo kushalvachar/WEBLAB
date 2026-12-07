@@ -6,9 +6,7 @@
 <title>Viewer – 5th SEM WebLAB</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
-
 <script src="config.js"></script>
 <style>
   :root{ --bg:#f8f9fa; --card:#fff; --text:#202124; --muted:#5f6368; --border:#dadce0; --accent:#1a73e8; --warn:#fef7e0; --warnText:#594300; }
@@ -31,14 +29,18 @@
   main{flex:1;position:relative;min-height:0}
   .pane{position:absolute;inset:0;display:none;overflow:auto}
   .pane.show{display:block}
+  #code.show{display:flex;flex-direction:column;overflow:hidden}
+  .ftabs{display:flex;gap:4px;padding:6px 12px 0;background:var(--card);border-bottom:1px solid var(--border);overflow-x:auto;flex:none}
+  .ftabs button{border:0;border-bottom:3px solid transparent;background:none;color:var(--muted);padding:8px 14px;cursor:pointer;font-size:.85rem;white-space:nowrap}
+  .ftabs button.on{color:var(--accent);border-color:var(--accent)}
   iframe{width:100%;height:100%;border:0;background:#fff}
-  pre{margin:0;height:100%;overflow:auto;background:#0d1117}
+  pre{margin:0;flex:1;min-height:0;overflow:auto;background:#0d1117}
   pre code{display:block;padding:16px;font-size:.88rem;line-height:1.5;font-family:Consolas,Menlo,monospace;min-height:100%}
   .notice{margin:24px auto;max-width:720px;padding:20px 24px;background:var(--warn);color:var(--warnText);border-radius:12px;line-height:1.6}
   .notice code{background:rgba(0,0,0,.12);padding:2px 6px;border-radius:4px}
   .wrap{display:flex;flex-direction:column;height:100%}
   .meta{padding:6px 14px;font-size:.78rem;color:var(--muted);background:var(--card);border-bottom:1px solid var(--border)}
-  .errbox{margin:0;padding:10px 14px;background:var(--warn);color:var(--warnText);font:.82rem Consolas,monospace;white-space:pre-wrap;max-height:30%;overflow:auto}
+  .errbox{margin:0;padding:10px 14px;background:var(--warn);color:var(--warnText);font:.82rem Consolas,monospace;white-space:pre-wrap;max-height:30%;overflow:auto;flex:none}
   .notice button{margin-right:8px;margin-top:8px;padding:8px 16px;border-radius:16px;border:0;background:var(--accent);color:#fff;cursor:pointer}
 </style>
 </head>
@@ -60,7 +62,10 @@
 
 <main>
   <div class="pane show" id="out"></div>
-  <div class="pane" id="code"><pre><code id="src"></code></pre></div>
+  <div class="pane" id="code">
+    <div class="ftabs" id="ftabs"></div>
+    <pre><code id="src"></code></pre>
+  </div>
 </main>
 
 <script>
@@ -70,12 +75,18 @@
   const ext = (file || "").split(".").pop().toLowerCase();
   const out = document.getElementById("out");
   const srcEl = document.getElementById("src");
-  let sourceText = "";
+  const ftabs = document.getElementById("ftabs");
+  let sourceText = "";          // main file source (sent to the compiler)
+  let files = [];               // [{name, text}] main file first, then CSS/JS/etc.
+  let active = 0;
 
   document.getElementById("t").textContent = title || "No file selected";
   document.getElementById("f").textContent = file || "";
   document.title = (title || "Viewer") + " – 5th SEM WebLAB";
-  if (file) document.getElementById("dl").href = file;
+
+  const extOf = n => n.split(".").pop().toLowerCase();
+  const baseOf = n => n.replace(/\.[^.]+$/, "");
+  const dirOf = n => n.includes("/") ? n.slice(0, n.lastIndexOf("/") + 1) : "";
 
   function show(which){
     document.getElementById("bOut").classList.toggle("active", which === "out");
@@ -86,10 +97,76 @@
   document.getElementById("bOut").onclick = () => show("out");
   document.getElementById("bCode").onclick = () => show("code");
   document.getElementById("copy").onclick = async (e) => {
-    try { await navigator.clipboard.writeText(sourceText); e.target.textContent = "Copied!"; }
+    try { await navigator.clipboard.writeText(files[active]?.text || ""); e.target.textContent = "Copied!"; }
     catch { e.target.textContent = "Copy failed"; }
     setTimeout(() => e.target.textContent = "Copy code", 1500);
   };
+
+  // ---------- Code tabs (main file + style.css / linked CSS / JS ...) ----------
+  function showFile(i){
+    active = i;
+    const f = files[i];
+    [...ftabs.children].forEach((b, j) => b.classList.toggle("on", j === i));
+    const e = extOf(f.name);
+    const lang = e === "php" ? "php" : e === "xml" ? "xml" : e === "css" ? "css" : e === "js" ? "javascript" : "xml";
+    try { srcEl.innerHTML = hljs.highlight(f.text, { language: lang }).value; }
+    catch { srcEl.textContent = f.text; }
+    document.getElementById("dl").href = f.name;
+    document.getElementById("dl").setAttribute("download", f.name.split("/").pop());
+  }
+  function buildTabs(){
+    ftabs.innerHTML = "";
+    files.forEach((f, i) => {
+      const b = document.createElement("button");
+      b.textContent = f.name.split("/").pop();
+      b.onclick = () => showFile(i);
+      ftabs.appendChild(b);
+    });
+    ftabs.style.display = files.length > 1 ? "flex" : "none";
+    showFile(0);
+  }
+
+  async function fetchText(name){
+    const r = await fetch(name, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return { text: await r.text(), type: r.headers.get("content-type") || "" };
+  }
+
+  // Finds CSS/JS used by the main file: linked in its code, style.css, <name>.css, ?extra=...
+  async function findCompanions(text){
+    const dir = dirOf(file), found = [];
+    const add = n => {
+      if (!n || /^(https?:)?\/\//i.test(n) || n.startsWith("data:")) return;
+      n = n.split("?")[0].split("#")[0];
+      if (n.startsWith("./")) n = n.slice(2);
+      if (!n.includes("/")) n = dir + n;
+      if (n !== file && !found.includes(n)) found.push(n);
+    };
+    for (const m of text.matchAll(/<link[^>]+href=["']([^"']+\.css[^"']*)["']/gi)) add(m[1]);
+    for (const m of text.matchAll(/<script[^>]+src=["']([^"']+\.js[^"']*)["']/gi)) add(m[1]);
+    for (const m of text.matchAll(/<\?xml-stylesheet[^>]+href=["']([^"']+)["']/gi)) add(m[1]);
+    add("style.css"); add(baseOf(file.split("/").pop()) + ".css");
+    (params.get("extra") || "").split(",").filter(Boolean).forEach(add);
+
+    const loaded = await Promise.all(found.map(async n => {
+      try {
+        const r = await fetchText(n);
+        // ignore hosts that answer 200 with an HTML 404 page
+        if (extOf(n) === "css" && /text\/html/i.test(r.type)) return null;
+        return { name: n, text: r.text };
+      } catch { return null; }
+    }));
+    return loaded.filter(Boolean);
+  }
+
+  // PHP runs on OnlineCompiler, so linked stylesheets can't load: inline them into the output.
+  function inlineCss(html){
+    return html.replace(/<link[^>]+href=["']([^"']+\.css[^"']*)["'][^>]*>/gi, (tag, href) => {
+      const clean = href.split("?")[0].replace(/^\.\//, "");
+      const f = files.find(x => extOf(x.name) === "css" && (x.name === clean || x.name.endsWith("/" + clean)));
+      return f ? "<style>\n" + f.text + "\n</style>" : tag;
+    });
+  }
 
   function notice(html){
     out.innerHTML = '<div class="notice">' + html + '</div>';
@@ -106,12 +183,9 @@
   async function load(){
     if (!file) { notice("No file specified. <a href='index.html'>Go back</a>."); return; }
 
-    let text, contentType = "";
+    let text;
     try {
-      const res = await fetch(file, { cache: "no-store" });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      contentType = res.headers.get("content-type") || "";
-      text = await res.text();
+      text = (await fetchText(file)).text;
     } catch (err) {
       srcEl.textContent = "Could not load " + file + "\n" + err.message;
       notice("<b>Could not load <code>" + file + "</code>.</b><br>If you opened this page by double-clicking it (file://), " +
@@ -121,15 +195,22 @@
     }
 
     sourceText = text;
-    srcEl.textContent = text;
-    srcEl.className = "language-" + (ext === "php" ? "php" : ext === "xml" ? "xml" : "html");
-    hljs.highlightElement(srcEl);
+    files = [{ name: file, text }];
+    buildTabs();
+
+    // load companions after the main code is visible, then refresh the tabs
+    findCompanions(text).then(extra => {
+      if (!extra.length) return;
+      files = [files[0], ...extra];
+      buildTabs();
+    });
 
     if (ext === "php") {
       // If the host executed the PHP, the response won't contain the raw "<?php" tag.
       if (/<\?(php|=)/i.test(text)) {
         document.getElementById("rerun").hidden = false;
         document.getElementById("keyBtn").hidden = false;
+        await new Promise(r => setTimeout(r, 400));   // give companions a moment so CSS can be inlined
         runPhp(false);
       } else {
         showFrame();
@@ -139,10 +220,7 @@
     }
   }
 
-  // ---------- Run PHP through OnlineCompiler.io ----------
-  
   // ---------- Run PHP through OnlineCompiler.io WebSocket ----------
-
   const CFG = window.LAB_CONFIG || {};
   const COMPILER = CFG.compiler || "php-8.5";
 
@@ -150,286 +228,148 @@
   let connectPromise = null;
   let pendingRun = null;
 
-  // Get the public WebSocket widget key.
   function getKey(forcePrompt) {
     let key = CFG.widgetKey || "";
-
-    if (!key) {
+    if (!key || key === "YOUR_WEBSOCKET_WIDGET_KEY") {
+      try { key = localStorage.getItem("oc_widget_key") || ""; } catch {}
+    }
+    if (!key || key === "YOUR_WEBSOCKET_WIDGET_KEY" || forcePrompt) {
+      key = (prompt("Enter your OnlineCompiler.io WebSocket widget key:", "") || "").trim();
       try {
-        key = localStorage.getItem("oc_widget_key") || "";
+        if (key) localStorage.setItem("oc_widget_key", key);
+        else localStorage.removeItem("oc_widget_key");
       } catch {}
     }
-
-    if (!key || forcePrompt) {
-      key = (prompt(
-        "Enter your OnlineCompiler.io WebSocket widget key:",
-        key
-      ) || "").trim();
-
-      try {
-        if (key) {
-          localStorage.setItem("oc_widget_key", key);
-        } else {
-          localStorage.removeItem("oc_widget_key");
-        }
-      } catch {}
-    }
-
     return key;
   }
 
-  // Display a notice in the Output panel.
   function msg(html, withKeyBtn) {
-    out.innerHTML =
-      '<div class="notice">' +
-      html +
-      (withKeyBtn
-        ? '<br><button id="setKey">Enter WebSocket key</button>'
-        : '') +
-      '</div>';
-
+    out.innerHTML = '<div class="notice">' + html +
+      (withKeyBtn ? '<br><button id="setKey">Enter WebSocket key</button>' : '') + '</div>';
     const b = document.getElementById("setKey");
-
-    if (b) {
-      b.onclick = () => runPhp(true);
-    }
+    if (b) b.onclick = () => runPhp(true);
   }
 
-  // Disconnect and clear the existing connection.
   function disconnectCompiler() {
-    if (compilerSocket) {
-      compilerSocket.disconnect();
-      compilerSocket = null;
-    }
-
+    if (compilerSocket) { compilerSocket.disconnect(); compilerSocket = null; }
     connectPromise = null;
   }
 
-  // Connect to OnlineCompiler.io.
   function connectCompiler(key) {
-    if (compilerSocket?.connected) {
-      return Promise.resolve();
-    }
-
-    if (connectPromise) {
-      return connectPromise;
-    }
+    if (compilerSocket?.connected) return Promise.resolve();
+    if (connectPromise) return connectPromise;
 
     return connectPromise = new Promise((resolve, reject) => {
-
       const socket = io("wss://api.onlinecompiler.io", {
-        auth: {
-          token: key
-        },
+        auth: { token: key },
         transports: ["websocket"],
         reconnection: true,
         reconnectionAttempts: 5,
         timeout: 15000
       });
-
       compilerSocket = socket;
 
-      socket.on("connect", () => {
-        connectPromise = null;
-        resolve();
-      });
+      socket.on("connect", () => { connectPromise = null; resolve(); });
+      socket.on("connect_error", (error) => { connectPromise = null; reject(error); });
 
-      socket.on("connect_error", (error) => {
-        connectPromise = null;
-        reject(error);
-      });
-
-      // Receive program execution results.
       socket.on("codeoutput", (data) => {
-
         if (!pendingRun) return;
-
         const current = pendingRun;
         pendingRun = null;
-
         clearTimeout(current.timer);
-
         current.resolve(data);
       });
 
       socket.on("disconnect", (reason) => {
-
         if (pendingRun) {
           const current = pendingRun;
           pendingRun = null;
-
           clearTimeout(current.timer);
-
-          current.reject(
-            new Error("WebSocket disconnected: " + reason)
-          );
+          current.reject(new Error("WebSocket disconnected: " + reason));
         }
       });
-
     });
   }
 
-  // Execute code and wait for its WebSocket result.
   function executeCode(code, compiler) {
-
     return new Promise((resolve, reject) => {
-
-      if (!compilerSocket?.connected) {
-        reject(new Error("WebSocket is not connected."));
-        return;
-      }
-
-      if (pendingRun) {
-        reject(new Error("A program is already running."));
-        return;
-      }
+      if (!compilerSocket?.connected) { reject(new Error("WebSocket is not connected.")); return; }
+      if (pendingRun) { reject(new Error("A program is already running.")); return; }
 
       pendingRun = {
-        resolve,
-        reject,
+        resolve, reject,
         timer: setTimeout(() => {
-
           if (!pendingRun) return;
-
           pendingRun = null;
-
-          reject(
-            new Error("Execution timed out. No result received within 60 seconds.")
-          );
-
+          reject(new Error("Execution timed out. No result received within 60 seconds."));
         }, 60000)
       };
-
-      compilerSocket.emit("runcode", {
-        compiler: compiler,
-        code: code,
-        input: ""
-      });
-
+      compilerSocket.emit("runcode", { compiler, code, input: "" });
     });
   }
 
-  // Display execution result in the Output panel.
   function displayResult(data) {
-
     if (data.error && data.code === "account_limit") {
-      msg(
-        "<b>Execution limit reached.</b><br>" +
-        "The OnlineCompiler.io account cannot run code right now. " +
-        "Please check your account usage and limits."
-      );
+      msg("<b>Execution limit reached.</b><br>The OnlineCompiler.io account cannot run code right now. Please check your account usage and limits.");
       return;
     }
-
     if (data.error && data.exit_code === undefined) {
-      msg(
-        "<b>Execution failed.</b><br>" +
-        String(data.error).replace(/</g, "&lt;")
-      );
+      msg("<b>Execution failed.</b><br>" + String(data.error).replace(/</g, "&lt;"));
       return;
     }
 
     out.innerHTML = "";
-
     const wrap = document.createElement("div");
     wrap.className = "wrap";
 
     const meta = document.createElement("div");
     meta.className = "meta";
-
-    meta.textContent =
-      "Ran on OnlineCompiler.io · " +
-      COMPILER +
-      " · exit " +
-      data.exit_code +
+    meta.textContent = "Ran on OnlineCompiler.io · " + COMPILER + " · exit " + data.exit_code +
       (data.time ? " · " + data.time + "s" : "");
-
     wrap.appendChild(meta);
 
     if (data.error) {
       const eb = document.createElement("pre");
       eb.className = "errbox";
       eb.textContent = data.error;
-
       wrap.appendChild(eb);
     }
 
     const fr = document.createElement("iframe");
-
     fr.setAttribute("sandbox", "allow-scripts");
-
-    fr.srcdoc =
-      data.output ||
-      "<p style='font-family:sans-serif;color:#777'>" +
-      "(no output)</p>";
-
+    fr.srcdoc = data.output
+      ? inlineCss(data.output)
+      : "<p style='font-family:sans-serif;color:#777'>(no output)</p>";
     wrap.appendChild(fr);
-
     out.appendChild(wrap);
   }
 
-  // Main PHP execution function.
   async function runPhp(forcePrompt) {
-
     const key = getKey(forcePrompt);
-
     if (!key) {
-      msg(
-        "An <b>OnlineCompiler.io WebSocket widget key</b> " +
-        "is required to run PHP.",
-        true
-      );
+      msg("An <b>OnlineCompiler.io WebSocket widget key</b> is required to run PHP.", true);
       return;
     }
 
     const rerunBtn = document.getElementById("rerun");
-
     rerunBtn.disabled = true;
-
     msg("Connecting to OnlineCompiler.io WebSocket...");
 
     try {
-
       await connectCompiler(key);
-
-      msg("Running <code>" +
-        file +
-        "</code> on OnlineCompiler.io...");
-
-      const result = await executeCode(
-        sourceText,
-        COMPILER
-      );
-
-      displayResult(result);
-
+      msg("Running <code>" + file + "</code> on OnlineCompiler.io...");
+      displayResult(await executeCode(sourceText, COMPILER));
     } catch (error) {
-
-      msg(
-        "<b>Could not execute the PHP file.</b><br>" +
-        String(error.message).replace(/</g, "&lt;") +
-        "<br><br>Check your WebSocket key, domain restrictions, " +
-        "internet connection and OnlineCompiler.io account limits.",
-        true
-      );
-
-      // Allow a fresh connection attempt after a connection failure.
-      if (!compilerSocket?.connected) {
-        disconnectCompiler();
-      }
-
+      msg("<b>Could not execute the PHP file.</b><br>" + String(error.message).replace(/</g, "&lt;") +
+        "<br><br>Check your WebSocket key, domain restrictions, internet connection and OnlineCompiler.io account limits.", true);
+      if (!compilerSocket?.connected) disconnectCompiler();
     } finally {
-
       rerunBtn.disabled = false;
-
     }
   }
 
-  // Re-run and key management buttons.
   document.getElementById("rerun").onclick = () => runPhp(false);
-
   document.getElementById("keyBtn").textContent = "Widget key";
-
   document.getElementById("keyBtn").onclick = () => runPhp(true);
   load();
 </script>
