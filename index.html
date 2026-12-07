@@ -48,7 +48,9 @@
 </main>
 
 <script>
-  // Add or edit labs here: [title, file, kind]
+  // Add or edit labs here: [title, file, kind, optional extra files]
+  // style.css, <name>.css and any <link rel="stylesheet"> used by a file are
+  // detected automatically by the viewer; "extra" is only for other files (js, includes...).
   const profile = [["Profile","profile.html","html"]];
   const labs = [
     ["Lab 1","lab1.html","html"],
@@ -68,11 +70,12 @@
     [[profile,"g0"],[labs,"g1"]].forEach(([list,id])=>{
       const el = document.getElementById(id);
       el.innerHTML = "";
-      list.filter(([t,f])=>(t+f).toLowerCase().includes(q)).forEach(([t,f,k])=>{
+      list.filter(([t,f])=>(t+f).toLowerCase().includes(q)).forEach(([t,f,k,extra])=>{
         shown++;
         const a = document.createElement("a");
         a.className = "tile " + (t==="Profile" ? "profile" : k);
-        a.href = "viewer.html?file=" + encodeURIComponent(f) + "&title=" + encodeURIComponent(t);
+        a.href = "viewer.html?file=" + encodeURIComponent(f) + "&title=" + encodeURIComponent(t) +
+                 (extra && extra.length ? "&extra=" + encodeURIComponent(extra.join(",")) : "");
         a.innerHTML = '<div class="thumb">' + (t==="Profile" ? "👤" : "&lt;" + label[k] + "&gt;") + '</div>' +
                       '<div class="info"><b></b><span></span></div>';
         a.querySelector("b").textContent = t;
