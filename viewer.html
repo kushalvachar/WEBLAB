@@ -336,15 +336,38 @@
     }
 
     const fr = document.createElement("iframe");
-    fr.setAttribute("sandbox", "allow-scripts");
-    fr.srcdoc = data.output
+    fr.setAttribute("sandbox", "allow-scripts allow-modals");
+    fr.srcdoc = (data.output
       ? inlineCss(data.output)
-      : "<p style='font-family:sans-serif;color:#777'>(no output)</p>";
+      : "<p style='font-family:sans-serif;color:#777'>(no output)</p>") + FORM_HOOK;
+    resultFrame = fr;
     wrap.appendChild(fr);
     out.appendChild(wrap);
   }
 
-  async function runPhp(forcePrompt) {
+  // Forms inside the sandboxed output can't submit, so intercept them and re-run the PHP with $_POST/$_GET filled in.
+  let resultFrame = null;
+  const FORM_HOOK = "<script>document.addEventListener('submit',function(e){e.preventDefault();" +
+    "var f=e.target,o={};new FormData(f).forEach(function(v,k){if(typeof v!=='string')return;" +
+    "if(k.slice(-2)==='[]'){k=k.slice(0,-2);(o[k]=o[k]||[]).push(v)}else o[k]=v});" +
+    "if(e.submitter&&e.submitter.name)o[e.submitter.name]=e.submitter.value;" +
+    "parent.postMessage({labForm:true,method:(f.getAttribute('method')||'get').toLowerCase(),data:o},'*')});<\/script>";
+
+  window.addEventListener("message", (ev) => {
+    if (!resultFrame || ev.source !== resultFrame.contentWindow || !ev.data?.labForm) return;
+    runPhp(false, { method: ev.data.method, data: ev.data.data });
+  });
+
+  function withRequest(code, req) {
+    if (!req) return code;
+    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(req.data))));
+    const post = req.method === "post";
+    return "<?php $__d=json_decode(base64_decode('" + b64 + "'),true)?:[];" +
+      (post ? "$_POST=$__d;$_SERVER['REQUEST_METHOD']='POST';" : "$_GET=$__d;") +
+      "$_REQUEST=$__d;unset($__d); ?>" + code;
+  }
+
+  async function runPhp(forcePrompt, req) {
     const key = getKey(forcePrompt);
     if (!key) {
       msg("An <b>OnlineCompiler.io WebSocket widget key</b> is required to run PHP.", true);
@@ -358,7 +381,7 @@
     try {
       await connectCompiler(key);
       msg("Running <code>" + file + "</code> on OnlineCompiler.io...");
-      displayResult(await executeCode(sourceText, COMPILER));
+      displayResult(await executeCode(withRequest(sourceText, req), COMPILER));
     } catch (error) {
       msg("<b>Could not execute the PHP file.</b><br>" + String(error.message).replace(/</g, "&lt;") +
         "<br><br>Check your WebSocket key, domain restrictions, internet connection and OnlineCompiler.io account limits.", true);
@@ -368,7 +391,7 @@
     }
   }
 
-  document.getElementById("rerun").onclick = () => runPhp(false);
+  document.getElementById("rerun").onclick = () => runPhp(false);   // fresh run, no form data
   document.getElementById("keyBtn").textContent = "Widget key";
   document.getElementById("keyBtn").onclick = () => runPhp(true);
   load();
